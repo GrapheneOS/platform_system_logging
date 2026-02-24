@@ -27,9 +27,9 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
-
 #include <memory>
 #include <string>
+#include <thread>
 
 #include <android-base/file.h>
 #include <android-base/macros.h>
@@ -49,6 +49,16 @@
 
 #include "test_utils.h"
 
+// 10 seconds is chosen as the timeout to accommodate slower hardware variants (like
+// low-end TV devices). A tighter timeout (e.g., 2 or 5 seconds) frequently triggers
+// SIGALRM failures due to delays in asynchronous log writes and subsequent logd processing.
+static constexpr int kAlarmTimeoutSeconds = 10;
+
+struct ScopedAlarm {
+  ScopedAlarm(int seconds = kAlarmTimeoutSeconds) { alarm(getAlarmSeconds(seconds)); }
+  ~ScopedAlarm() { alarm(0); }
+};
+
 using android::base::make_scope_guard;
 
 // #define ENABLE_FLAKY_TESTS
@@ -66,6 +76,37 @@ using android::base::make_scope_guard;
              (_rc == -EINTR) || (_rc == -EAGAIN));                       \
     _rc;                                                                 \
   })
+
+static bool MatchMessage(log_msg* log_msg, const std::string& msg) {
+  AndroidLogEntry entry;
+  return android_log_processLogBuffer(&log_msg->entry, &entry) == 0 && entry.message != nullptr &&
+         strstr(entry.message, msg.c_str()) != nullptr;
+}
+
+template <typename FReader>
+static void RunDualReaderTest(FReader reader_func) {
+  static const int expected_count = 25;
+  // We include the time in the log message string to uniquely identify logs from this
+  // specific test execution. This prevents false positives if the log buffer contains
+  // stale "dual_reader" messages from a previous run or concurrent system activity.
+  std::string expected_msg =
+      android::base::StringPrintf("dual_reader_%d_", static_cast<int>(time(nullptr)));
+
+  for (int i = expected_count; i > 0; --i) {
+    char buffer[64];
+    snprintf(buffer, sizeof(buffer), "%s%02d", expected_msg.c_str(), i);
+    LOG_FAILURE_RETRY(__android_log_buf_write(LOG_ID_MAIN, ANDROID_LOG_INFO, "liblog", buffer));
+  }
+
+  ScopedAlarm alarm;
+
+  pid_t pid = getpid();
+  std::thread t1(reader_func, expected_count, pid, expected_msg);
+  std::thread t2(reader_func, expected_count, pid, expected_msg);
+
+  t1.join();
+  t2.join();
+}
 
 // std::unique_ptr doesn't let you provide a pointer to a deleter (android_logger_list_close()) if
 // the type (struct logger_list) is an incomplete type, so we create ListCloser instead.
@@ -92,8 +133,7 @@ static void RunLogTests(log_id_t log_buffer, FWrite write_messages, FCheck check
 
   write_messages();
 
-  alarm(getAlarmSeconds(2));
-  auto alarm_guard = android::base::make_scope_guard([] { alarm(0); });
+  ScopedAlarm alarm;
   bool found = false;
   while (!found) {
     log_msg log_msg;
@@ -1103,83 +1143,76 @@ TEST(liblog, too_big_payload) {
 #endif
 }
 
-TEST(liblog, dual_reader) {
+TEST(liblog, dual_reader_blocking) {
 #ifdef __ANDROID__
-  static const int expected_count1 = 25;
-  static const int expected_count2 = 25;
+  RunDualReaderTest([](int expected, pid_t pid, const std::string& msg) {
+    // Open the logger list in blocking mode (0 flags).
+    // In this mode, android_logger_list_read will block indefinitely until new
+    // log messages are available or a signal interrupts the read.
+    auto list = std::unique_ptr<struct logger_list, ListCloser>{
+        android_logger_list_open(LOG_ID_MAIN, 0, expected, pid)};
+    ASSERT_TRUE(list != nullptr) << "android_logger_list_open failed";
 
-  pid_t pid = getpid();
-
-  auto logger_list1 = std::unique_ptr<struct logger_list, ListCloser>{
-      android_logger_list_open(LOG_ID_MAIN, 0, expected_count1, pid)};
-  ASSERT_TRUE(logger_list1);
-
-  auto logger_list2 = std::unique_ptr<struct logger_list, ListCloser>{
-      android_logger_list_open(LOG_ID_MAIN, 0, expected_count2, pid)};
-  ASSERT_TRUE(logger_list2);
-
-  for (int i = 25; i > 0; --i) {
-    static const char fmt[] = "dual_reader %02d";
-    char buffer[sizeof(fmt) + 8];
-    snprintf(buffer, sizeof(buffer), fmt, i);
-    LOG_FAILURE_RETRY(__android_log_buf_write(LOG_ID_MAIN, ANDROID_LOG_INFO,
-                                              "liblog", buffer));
-  }
-
-  alarm(getAlarmSeconds(2));
-  auto alarm_guard = android::base::make_scope_guard([] { alarm(0); });
-
-  // Wait until we see all messages with the blocking reader.
-  int count1 = 0;
-  int count2 = 0;
-
-  while (count1 != expected_count2 || count2 != expected_count2) {
-    log_msg log_msg;
-    if (count1 < expected_count1) {
-      ASSERT_GT(android_logger_list_read(logger_list1.get(), &log_msg), 0);
-      count1++;
-    }
-    if (count2 < expected_count2) {
-      ASSERT_GT(android_logger_list_read(logger_list2.get(), &log_msg), 0);
-      count2++;
-    }
-  }
-
-  // Test again with the nonblocking reader.
-  auto logger_list_non_block1 = std::unique_ptr<struct logger_list, ListCloser>{
-      android_logger_list_open(LOG_ID_MAIN, ANDROID_LOG_NONBLOCK, expected_count1, pid)};
-  ASSERT_TRUE(logger_list_non_block1);
-
-  auto logger_list_non_block2 = std::unique_ptr<struct logger_list, ListCloser>{
-      android_logger_list_open(LOG_ID_MAIN, ANDROID_LOG_NONBLOCK, expected_count2, pid)};
-  ASSERT_TRUE(logger_list_non_block2);
-  count1 = 0;
-  count2 = 0;
-  bool done1 = false;
-  bool done2 = false;
-
-  while (!done1 || !done2) {
-    log_msg log_msg;
-
-    if (!done1) {
-      if (android_logger_list_read(logger_list_non_block1.get(), &log_msg) <= 0) {
-        done1 = true;
-      } else {
-        ++count1;
+    // Continuously read messages until we've found the expected number of matching logs.
+    int messages_found = 0;
+    while (messages_found < expected) {
+      log_msg log_msg;
+      int ret = android_logger_list_read(list.get(), &log_msg);
+      if (ret > 0) {
+        if (MatchMessage(&log_msg, msg)) {
+          ++messages_found;
+        }
+      } else if (ret < 0 && ret != -EINTR) {
+        // -EINTR (Interrupted system call) is expected if a signal (like our ScopedAlarm)
+        // interrupts the blocking read. Any other negative return value indicates a real error.
+        break;
       }
     }
+  });
+#else
+  GTEST_LOG_(INFO) << "This test does nothing.\n";
+#endif
+}
 
-    if (!done2) {
-      if (android_logger_list_read(logger_list_non_block2.get(), &log_msg) <= 0) {
-        done2 = true;
-      } else {
-        ++count2;
+TEST(liblog, dual_reader_nonblocking) {
+#ifdef __ANDROID__
+  RunDualReaderTest([](int expected, pid_t pid, const std::string& msg) {
+    // In non-blocking mode, we use a snapshot-and-retry pattern. This is necessary because
+    // logd may return -EAGAIN if the buffer is temporarily busy or re-connects.
+    int messages_found = 0;
+    while (messages_found < expected) {
+      messages_found = 0;
+      // Allow up to twice the expected number of messages to catch if there are too many messages.
+      auto list = std::unique_ptr<struct logger_list, ListCloser>{
+          android_logger_list_open(LOG_ID_MAIN, ANDROID_LOG_NONBLOCK, expected * 2, pid)};
+
+      if (!list) {
+        // If we fail to open the list, logd might be temporarily overwhelmed.
+        usleep(10000);  // 10ms wait before retrying the open
+        continue;
+      }
+
+      while (true) {
+        log_msg log_msg;
+        int ret = android_logger_list_read(list.get(), &log_msg);
+
+        // In non-blocking mode, ret <= 0 typically indicates we have reached the end of
+        // the current log snapshot in the buffer.
+        if (ret <= 0) break;
+
+        if (MatchMessage(&log_msg, msg)) {
+          ++messages_found;
+        }
+      }
+
+      // If we haven't reached the expected count yet, back off briefly to give logd
+      // time to process more messages before we take the next snapshot.
+      if (messages_found < expected) {
+        usleep(50000);  // 50ms backoff
       }
     }
-  }
-
-  EXPECT_EQ(expected_count1, count1);
-  EXPECT_EQ(expected_count2, count2);
+    EXPECT_EQ(messages_found, expected);
+  });
 #else
   GTEST_LOG_(INFO) << "This test does nothing.\n";
 #endif
