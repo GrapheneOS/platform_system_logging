@@ -125,7 +125,7 @@ cc_binary {
     aidl: {
         libs: [
             "ILogcatManagerService_aidl",
-        ]
+        ],
     },
 
     afdo: true,
@@ -134,7 +134,7 @@ cc_binary {
 cc_library_static {
     name: "libaudit",
     srcs: [
-        "libaudit/libaudit.cpp"
+        "libaudit/libaudit.cpp",
     ],
     shared_libs: ["libbase"],
 
@@ -241,6 +241,7 @@ cc_test {
     test_suites: [
         "cts",
         "device-tests",
+        "cts-sdv",
     ],
     test_config: "device_test_config.xml",
 }
