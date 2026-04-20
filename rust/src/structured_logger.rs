@@ -94,7 +94,7 @@ pub const LOG_ID_STATS: u32 = log_event_list_bindgen::log_id_LOG_ID_STATS;
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __structured_log_internal {
-    ($log_id:expr, $tag:expr, $($entry:expr),+) => (
+    ($log_id:expr_2021, $tag:expr_2021, $($entry:expr_2021),+) => (
         {
             let mut ctx =
                 log_event_list::__private_api::LogContext::new($log_id, $tag)
@@ -117,12 +117,12 @@ macro_rules! __structured_log_internal {
 ///   Err(str) with an error description
 #[macro_export]
 macro_rules! structured_log {
-    (log_id: $log_id:expr, $tag:expr, $($entry:expr),+) => (
+    (log_id: $log_id:expr_2021, $tag:expr_2021, $($entry:expr_2021),+) => (
         {
             $crate::__structured_log_internal!($log_id, $tag, $($entry),+)
         }
     );
-    ($tag:expr, $($entry:expr),+) => (
+    ($tag:expr_2021, $($entry:expr_2021),+) => (
         {
             $crate::__structured_log_internal!($crate::LOG_ID_EVENTS, $tag, $($entry),+)
         }

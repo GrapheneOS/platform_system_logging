@@ -143,7 +143,7 @@ pub fn init(config: Config) -> bool {
 }
 
 /// C wrapper for initializing logging on device. Returns false if logging is already initialized.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn rust_android_logger_init() -> bool {
     init(Config::default().with_max_level(log::LevelFilter::Trace))
 }
