@@ -7,7 +7,8 @@ use std::env;
 #[test]
 fn config_log_max_level() {
     // Environment variables should be overwritten by config values.
-    env::set_var("RUST_LOG", "debug");
+    // SAFETY: This is a single-threaded integration test, so there are no other threads.
+    unsafe { env::set_var("RUST_LOG", "debug") };
 
     let init_result =
         logger::init(logger::Config::default().with_max_level(log::LevelFilter::Trace));
@@ -16,5 +17,6 @@ fn config_log_max_level() {
     // Setting the level through the Config struct should impact both host and device
     assert_eq!(log::max_level(), log::LevelFilter::Trace);
 
-    env::remove_var("RUST_LOG");
+    // SAFETY: This is a single-threaded integration test, so there are no other threads.
+    unsafe { env::remove_var("RUST_LOG") };
 }
