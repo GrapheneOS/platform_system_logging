@@ -32,7 +32,6 @@
 
 #include <IOUringSocketHandler/IOUringSocketHandler.h>
 #include <android-base/logging.h>
-#include <android_logd_flags.h>
 
 #include "LogBuffer.h"
 #include "LogListener.h"
@@ -77,7 +76,7 @@ bool LogListener::InitializeUring() {
 void LogListener::ThreadFunction() {
     prctl(PR_SET_NAME, "logd.writer");
 
-    const bool use_uring_ = android::logd::flags::use_iouring() && InitializeUring();
+    const bool use_uring_ = InitializeUring();
 
     while (true) {
         if (use_uring_) {
