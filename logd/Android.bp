@@ -120,7 +120,6 @@ cc_binary {
         "libcap",
         "libutils",
         "liburingutils",
-        "logd_flags_c_lib",
     ],
     aidl: {
         libs: [
